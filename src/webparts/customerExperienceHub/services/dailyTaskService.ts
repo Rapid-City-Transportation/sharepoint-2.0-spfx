@@ -144,3 +144,16 @@ export async function addDailyTaskRows(rows: IDailyTaskInput[]): Promise<number>
   }
   return created;
 }
+
+/** Move Daily Task rows to the site Recycle Bin (used by the weekly
+ *  generator's clear-week). Recycled rather than deleted so a wrong week can
+ *  be restored from the Recycle Bin for 93 days. */
+export async function recycleDailyTaskRows(ids: number[]): Promise<number> {
+  const list = getSP().web.lists.getByTitle(LIST_TITLE);
+  let removed = 0;
+  for (const id of ids) {
+    await list.items.getById(id).recycle();
+    removed++;
+  }
+  return removed;
+}

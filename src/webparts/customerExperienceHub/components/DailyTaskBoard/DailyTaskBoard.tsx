@@ -4,6 +4,8 @@ import { useDailyTasks } from '../../hooks/useDailyTasks';
 import { IDailyTask, IDailyTaskInput, parseKey, todayKey } from '../../services/dailyTaskService';
 import { canGenerateTasks } from '../../services/taskPermissions';
 import {
+  clearWeek,
+  existingWeekTasks,
   generateWeek,
   previewWeek,
   weekOptions,
@@ -96,7 +98,7 @@ export interface IDailyTaskBoardProps {
 }
 
 export const DailyTaskBoard: React.FC<IDailyTaskBoardProps> = ({ scope }) => {
-  const { tasks, loading, error } = useDailyTasks();
+  const { tasks, loading, error, refresh } = useDailyTasks();
   const today = React.useMemo(() => todayKey(), []);
   // Managers enter a Date per task for the week; the board only ever shows the
   // rows dated today, so no daily maintenance is needed.
@@ -155,6 +157,9 @@ export const DailyTaskBoard: React.FC<IDailyTaskBoardProps> = ({ scope }) => {
   const [genMessage, setGenMessage] = React.useState('');
   const [previewRows, setPreviewRows] = React.useState<IDailyTaskInput[] | null>(null);
   const [confirming, setConfirming] = React.useState(false);
+  // Delete needs its own confirm step, with the live count, so a lead never
+  // clears a week on one click or without knowing how many rows go.
+  const [clearCount, setClearCount] = React.useState<number | null>(null);
 
   const loadPreview = React.useCallback(async (key: string, sc: GenScope) => {
     setBusy(true);
@@ -180,6 +185,7 @@ export const DailyTaskBoard: React.FC<IDailyTaskBoardProps> = ({ scope }) => {
     (key: string) => {
       setWeekKey(key);
       setConfirming(false);
+      setClearCount(null);
       loadPreview(key, section);
     },
     [section, loadPreview]
@@ -189,26 +195,66 @@ export const DailyTaskBoard: React.FC<IDailyTaskBoardProps> = ({ scope }) => {
     (value: GenScope) => {
       setSection(value);
       setConfirming(false);
+      setClearCount(null);
       loadPreview(weekKey, value);
     },
     [weekKey, loadPreview]
   );
 
+  const askClear = React.useCallback(async () => {
+    setConfirming(false);
+    setBusy(true);
+    setGenMessage('');
+    try {
+      const count = (await existingWeekTasks(weekKey, section)).length;
+      if (count === 0) {
+        setGenMessage(`The week of ${weeks.find(w => w.key === weekKey)?.label} has no tasks to delete.`);
+      } else {
+        setClearCount(count);
+      }
+    } catch (e) {
+      console.error('Count failed', e);
+      setGenMessage('Could not read the Daily Task list.');
+    } finally {
+      setBusy(false);
+    }
+  }, [weekKey, section, weeks]);
+
+  const runClear = React.useCallback(async () => {
+    setClearCount(null);
+    setBusy(true);
+    setGenMessage('Deleting...');
+    try {
+      const result = await clearWeek(weekKey, section);
+      setGenMessage(result.message);
+      if (!result.skipped) refresh();
+    } catch (e) {
+      console.error('Clear failed', e);
+      setGenMessage('Could not delete - you may not have edit access to the Daily Task list.');
+    } finally {
+      setBusy(false);
+    }
+  }, [weekKey, section, refresh]);
+
   const runGenerate = React.useCallback(async () => {
     setConfirming(false);
+    setClearCount(null);
     setBusy(true);
     setGenMessage('Generating...');
     try {
       const result = await generateWeek(weekKey, section);
       setGenMessage(result.message);
-      if (!result.skipped) setPreviewRows(null);
+      if (!result.skipped) {
+        setPreviewRows(null);
+        refresh();
+      }
     } catch (e) {
       console.error('Generate failed', e);
       setGenMessage('Could not generate - you may not have edit access to the Daily Task list.');
     } finally {
       setBusy(false);
     }
-  }, [weekKey, section]);
+  }, [weekKey, section, refresh]);
 
   // Pivot the flat rows into a task-by-day grid: one row per task, one column
   // per day, matching how a weekly schedule is actually read.
@@ -285,7 +331,7 @@ export const DailyTaskBoard: React.FC<IDailyTaskBoardProps> = ({ scope }) => {
                 </option>
               ))}
             </select>
-            {!confirming && (
+            {!confirming && clearCount === null && (
               <>
                 <button
                   type="button"
@@ -294,6 +340,14 @@ export const DailyTaskBoard: React.FC<IDailyTaskBoardProps> = ({ scope }) => {
                   disabled={busy || !previewGrid}
                 >
                   Generate
+                </button>
+                <button
+                  type="button"
+                  className={styles.genDanger}
+                  onClick={askClear}
+                  disabled={busy}
+                >
+                  Delete week&apos;s tasks
                 </button>
                 <button
                   type="button"
@@ -306,6 +360,27 @@ export const DailyTaskBoard: React.FC<IDailyTaskBoardProps> = ({ scope }) => {
               </>
             )}
           </div>
+
+          {clearCount !== null && (
+            <div className={styles.genConfirm}>
+              <span className={styles.genPrompt}>
+                Move the {clearCount} {sections.find(s => s.value === section)?.label}{' '}
+                {clearCount === 1 ? 'task' : 'tasks'} for{' '}
+                {weeks.find(w => w.key === weekKey)?.label} to the site Recycle Bin?
+              </span>
+              <button type="button" className={styles.genDanger} onClick={runClear} disabled={busy}>
+                Yes, delete
+              </button>
+              <button
+                type="button"
+                className={styles.genCancel}
+                onClick={() => setClearCount(null)}
+                disabled={busy}
+              >
+                Cancel
+              </button>
+            </div>
+          )}
 
           {confirming && (
             <div className={styles.genConfirm}>

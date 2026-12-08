@@ -4,7 +4,14 @@ import '@pnp/sp/lists';
 import '@pnp/sp/items';
 import '@pnp/sp/fields';
 import { getSP } from './spConfig';
-import { addDailyTaskRows, fetchDailyTasks, IDailyTaskInput, parseKey } from './dailyTaskService';
+import {
+  addDailyTaskRows,
+  fetchDailyTasks,
+  IDailyTask,
+  IDailyTaskInput,
+  parseKey,
+  recycleDailyTaskRows,
+} from './dailyTaskService';
 
 // Roster lists mirror the eligibility spreadsheet (one row per person). They
 // live on the same site as the CX Daily Task List, so getSP() reaches them.
@@ -616,27 +623,57 @@ export async function previewWeek(weekKey: string, scope: GenScope): Promise<IDa
   return computeRows(getSP(), weekStartFromKey(weekKey), scope);
 }
 
+function shortDay(key: string): string {
+  const d = parseKey(key);
+  return d ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : key;
+}
+
+/** The rows already in the list for this week and scope. All sections share
+ *  the list, so each scope only counts its own rows: regenerating one section
+ *  never blocks (or touches) another. */
+export async function existingWeekTasks(weekKey: string, scope: GenScope): Promise<IDailyTask[]> {
+  const start = weekStartFromKey(weekKey);
+  const startKey = dateKeyOf(start);
+  const endKey = dateKeyOf(weekEnd(start));
+  const group = groupForScope(scope);
+  const existing = await fetchDailyTasks();
+  return existing.filter(t => t.dateKey >= startKey && t.dateKey <= endKey && t.group === group);
+}
+
+/** Move this week's rows for the scope to the Recycle Bin, so a lead can
+ *  regenerate without opening the list (a row moved into the week by editing
+ *  its date blocks generation just like a generated one). */
+export async function clearWeek(weekKey: string, scope: GenScope): Promise<IGenResult> {
+  const label = labelFor(weekStartFromKey(weekKey));
+  const group = groupForScope(scope);
+  const inWeek = await existingWeekTasks(weekKey, scope);
+  if (inWeek.length === 0) {
+    return { created: 0, skipped: true, message: `The week of ${label} has no ${group} tasks to delete.` };
+  }
+  const removed = await recycleDailyTaskRows(inWeek.map(t => t.id));
+  return {
+    created: 0,
+    skipped: false,
+    message: `Moved ${removed} ${group} ${removed === 1 ? 'task' : 'tasks'} for the week of ${label} to the site Recycle Bin. You can generate the week now.`,
+  };
+}
+
 /** Write a week's rows into the CX Daily Task List. No-op (with a message) if
  *  that week already has tasks for this scope. */
 export async function generateWeek(weekKey: string, scope: GenScope): Promise<IGenResult> {
   const sp = getSP();
   const start = weekStartFromKey(weekKey);
   const label = labelFor(start);
-  const startKey = dateKeyOf(start);
-  const endKey = dateKeyOf(weekEnd(start));
-
-  // All sections share the list, so each scope only counts its own rows:
-  // regenerating one section never blocks (or touches) another.
   const group = groupForScope(scope);
-  const existing = await fetchDailyTasks();
-  const inWeek = existing.filter(
-    t => t.dateKey >= startKey && t.dateKey <= endKey && t.group === group
-  );
+  const inWeek = await existingWeekTasks(weekKey, scope);
   if (inWeek.length > 0) {
+    // Naming the dates shows a lead which rows are in the way (a row edited
+    // into this week looks like nothing to someone expecting generated ones).
+    const dates = Array.from(new Set(inWeek.map(t => t.dateKey))).sort().map(shortDay);
     return {
       created: 0,
       skipped: true,
-      message: `The week of ${label} already has ${inWeek.length} tasks. Delete them first to regenerate.`,
+      message: `The week of ${label} already has ${inWeek.length} ${group} ${inWeek.length === 1 ? 'task' : 'tasks'} (dated ${dates.join(', ')}). Use "Delete week's tasks" to clear them, then generate again.`,
     };
   }
 
